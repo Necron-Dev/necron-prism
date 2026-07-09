@@ -1601,6 +1601,7 @@ dependencies = [
  "tokio",
  "tokio-uring",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

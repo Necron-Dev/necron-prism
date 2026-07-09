@@ -12,6 +12,7 @@ use arc_swap::ArcSwap;
 
 pub use config::Config;
 pub use hooks::{LoginResult, PrismHooks};
+pub use network::get_client_rtt_ms;
 pub use session::ConnectionSession;
 pub use transport::run;
 

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use prism::config::{MotdFaviconMode, MotdMode};
+use prism::config::{LatencyNeeds, MotdFaviconMode, MotdMode};
 
 use super::{ApiMode, NecronPrismConfig};
 
@@ -19,7 +19,7 @@ pub(crate) fn load(path: &Path) -> Result<NecronPrismConfig> {
 }
 
 pub(super) fn parse(content: &str) -> Result<NecronPrismConfig> {
-    let config: NecronPrismConfig = toml::from_str(content)?;
+    let mut config: NecronPrismConfig = toml::from_str(content)?;
     let (socket, motd, api) = (
         &config.prism.network.socket,
         &config.prism.motd,
@@ -53,5 +53,7 @@ pub(super) fn parse(content: &str) -> Result<NecronPrismConfig> {
         motd.favicon.mode != MotdFaviconMode::Path || motd.favicon.path.is_some(),
         "motd.favicon.path is required when motd.favicon.mode is \"path\""
     );
+
+    config.prism.motd.latency_needs = LatencyNeeds::for_config(&config.prism.motd);
     Ok(config)
 }

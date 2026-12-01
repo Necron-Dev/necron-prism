@@ -21,7 +21,7 @@ builds:
       - -p=necron-prism
       - --features=default,linux-accel
     env:
-      - RUSTFLAGS=--cfg tokio_unstable -C target-cpu=x86-64-v2
+      - RUSTFLAGS=-C target-cpu=x86-64-v2
 
   # Linux AMD64 v3
   - id: necron-prism-linux-amd64-v3
@@ -36,7 +36,7 @@ builds:
       - -p=necron-prism
       - --features=default,linux-accel
     env:
-      - RUSTFLAGS=--cfg tokio_unstable -C target-cpu=x86-64-v3
+      - RUSTFLAGS=-C target-cpu=x86-64-v3
 
   # Linux ARM64
   - id: necron-prism-linux-arm64
@@ -50,8 +50,6 @@ builds:
       - --release
       - -p=necron-prism
       - --features=default,linux-accel
-    env:
-      - RUSTFLAGS=--cfg tokio_unstable
 
   # Linux ARMv7
   - id: necron-prism-linux-armv7
@@ -65,8 +63,6 @@ builds:
       - --release
       - -p=necron-prism
       - --features=default,linux-accel
-    env:
-      - RUSTFLAGS=--cfg tokio_unstable
 
   # Windows AMD64 v2
   - id: necron-prism-windows-amd64-v2
@@ -80,7 +76,7 @@ builds:
       - --release
       - -p=necron-prism
     env:
-      - RUSTFLAGS=--cfg tokio_unstable -C target-cpu=x86-64-v2
+      - RUSTFLAGS=-C target-cpu=x86-64-v2
 
   # Windows AMD64 v3
   - id: necron-prism-windows-amd64-v3
@@ -94,7 +90,7 @@ builds:
       - --release
       - -p=necron-prism
     env:
-      - RUSTFLAGS=--cfg tokio_unstable -C target-cpu=x86-64-v3
+      - RUSTFLAGS=-C target-cpu=x86-64-v3
 
 
 archives:

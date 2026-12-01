@@ -27,11 +27,6 @@ AMD64_LEVELS = ["v1", "v2", "v3", "v4", "native"]
 PROFILES = ["release", "dev"]
 TOOLCHAINS = ["stable", "beta", "nightly", "none"]
 RUNNERS = ["cargo", "cross"]
-BENCH_TARGETS = {
-    "mc": "mc_bench",
-    "kernel": "kernel_bench",
-    "compare": "relay_compare_bench",
-}
 CPU_LEVEL_MAP = {
     "v1": "x86-64",
     "v2": "x86-64-v2",
@@ -39,7 +34,6 @@ CPU_LEVEL_MAP = {
     "v4": "x86-64-v4",
     "native": "native",
 }
-REQUIRED_RUSTFLAGS = ["--cfg", "tokio_unstable"]
 
 
 def print_banner(title):
@@ -129,11 +123,7 @@ def build_command(base_tool, toolchain=None):
 
 def run_command(label, cmd, cpu, extra_env=None):
     env = os.environ.copy()
-    rustflags_parts = [f"-C target-cpu={cpu}", *REQUIRED_RUSTFLAGS]
-    existing_rustflags = env.get("RUSTFLAGS", "").strip()
-    if existing_rustflags:
-        rustflags_parts.append(existing_rustflags)
-    env["RUSTFLAGS"] = " ".join(rustflags_parts).strip()
+    env["RUSTFLAGS"] = f"-C target-cpu={cpu} {env.get('RUSTFLAGS', '')}".strip()
     if extra_env:
         env.update(extra_env)
 

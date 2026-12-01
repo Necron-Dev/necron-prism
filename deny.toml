@@ -11,8 +11,6 @@ all-features = true
 ignore = [
     # instant crate is unmaintained - transitive dep from bevy_utils
     { id = "RUSTSEC-2024-0384", reason = "transitive dep from bevy/valence, no direct usage" },
-    # rand unsoundness with custom logger - transitive dep from quinn/reqwest
-    { id = "RUSTSEC-2026-0097", reason = "transitive dep from reqwest, we don't use custom logger" },
 ]
 
 # =====================
@@ -32,29 +30,25 @@ allow = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "CC-BY-NC-SA-4.0",
+    "LGPL-3.0-or-later",
+    "LicenseRef-Me0wo-NC-1.3",
 ]
 
 # Clarify license for workspace crates (they have LICENSE file but no Cargo.toml license field)
 [[licenses.clarify]]
 crate = "necron-prism"
-expression = "CC-BY-NC-SA-4.0"
-license-files = [
-    { path = "LICENSE", hash = 0x00000000 },
-]
+expression = "LicenseRef-Me0wo-NC-1.3"
+license-files = []
 
 [[licenses.clarify]]
 crate = "prism-minecraft"
-expression = "CC-BY-NC-SA-4.0"
-license-files = [
-    { path = "../../LICENSE", hash = 0x00000000 },
-]
+expression = "LicenseRef-Me0wo-NC-1.3"
+license-files = []
 
 [[licenses.clarify]]
 crate = "prism"
-expression = "CC-BY-NC-SA-4.0"
-license-files = [
-    { path = "../../LICENSE", hash = 0x00000000 },
-]
+expression = "LicenseRef-Me0wo-NC-1.3"
+license-files = []
 
 # =====================
 # Bans

@@ -128,7 +128,7 @@ jobs:
           - id: linux-accel
             features: default,linux-accel
           - id: all
-            features: default,http-api,linux-accel,schema,benchmark
+            features: default,http-api,linux-accel,schema
     steps:
       - name: Checkout
         uses: actions/checkout@v7

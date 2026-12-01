@@ -9,10 +9,6 @@ anyhow = "1.0"
 tracing = "0.1"
 tokio = { version = "1.53", default-features = false, features = ["rt", "rt-multi-thread", "time", "net", "io-util", "sync", "macros", "fs", "signal"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-rayon = "1.12"
-smallvec = { version = "1", features = ["write"] }
-thiserror = "2.0"
 smart-default = "0.7"
 
 [package]
@@ -25,7 +21,6 @@ default = ["http-api"]
 http-api = ["dep:reqwest"]
 linux-accel = ["prism/linux-accel"]
 schema = ["dep:schemars", "prism/schema"]
-benchmark = ["prism/benchmark"]
 
 [dependencies]
 prism = { workspace = true }
@@ -33,20 +28,19 @@ prism-minecraft = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = "1.0"
 tokio = { workspace = true }
-rayon = { workspace = true }
 smart-default = { workspace = true }
 acta = { version = "0.5.3", features = ["compress", "serde", "nerd", "custom-async"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "1.1.7"
 schemars = { version = "1.2", features = ["derive"], optional = true }
-flurry = "0.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "hickory-dns"], optional = true }
-tokio-util = "0.7"
 base64 = "0.23"
 mime_guess = { version = "2.0", default-features = false }
-uuid = { version = "1", features = ["v3"] }
+uuid = "1"
+md-5 = "0.11"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
 [[bin]]
 name = "schema"

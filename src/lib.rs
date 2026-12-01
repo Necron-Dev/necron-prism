@@ -1,4 +1,5 @@
 pub mod config;
-pub mod motd;
-pub mod proxy;
-pub mod template;
+mod motd;
+mod proxy;
+
+pub use proxy::run;

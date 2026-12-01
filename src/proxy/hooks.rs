@@ -1,175 +1,110 @@
-use std::net::SocketAddr;
-use std::sync::Arc;
-
 use anyhow::{Context, Result};
-use tracing::{info, trace, warn};
+use md5::{Digest, Md5};
+use prism::{Config, ConnectionSession, LoginResult, PrismHooks};
+use prism_minecraft::{HandshakeC2s, LoginHelloC2s, PacketIo};
+use tokio::net::TcpStream;
+use tracing::{info, warn};
+use uuid::Builder;
 
-use prism::{
-    Config, ConnectionReport, ConnectionRoute, ConnectionSession, LoginResult, PrismHooks,
-};
-use prism_minecraft::{FramedPacket, HandshakeC2s, PacketIo, RuntimeAddress, decode_login_hello};
+use super::api::{Api, JoinDecision, JoinRequest};
+use super::traffic::Traffic;
+use crate::motd;
 
-use super::api::ApiService;
-use super::routing::{JoinDecision, JoinRequest};
-use super::traffic::TrafficReporter;
-
-fn offline_uuid(username: &str) -> uuid::Uuid {
-    uuid::Uuid::new_v3(
-        &uuid::Uuid::NAMESPACE_DNS,
-        format!("OfflinePlayer:{username}").as_bytes(),
-    )
-}
-
-pub struct NecronPrismHooks {
-    api: Arc<ApiService>,
-    traffic: TrafficReporter,
-    entry_node_key: String,
-}
-
-impl NecronPrismHooks {
-    pub fn new(api: Arc<ApiService>, traffic: TrafficReporter, entry_node_key: String) -> Self {
-        Self {
-            api,
-            traffic,
-            entry_node_key,
-        }
-    }
+pub(super) struct NecronPrismHooks {
+    pub(super) api: Api,
+    pub(super) traffic: Traffic,
+    pub(super) entry_node_key: String,
 }
 
 impl PrismHooks for NecronPrismHooks {
     async fn on_legacy_ping(
         &self,
-        client: &mut tokio::net::TcpStream,
-        _session: &ConnectionSession,
+        client: &mut TcpStream,
         config: &Config,
-        online_count: i32,
+        online: usize,
     ) -> Result<()> {
-        crate::motd::serve_legacy_ping(client, &config.motd, &config.network.relay, online_count)
-            .await
+        motd::serve_legacy_ping(client, config, online).await
     }
 
     async fn on_status_request(
         &self,
         packet_io: &mut PacketIo,
-        client: &mut tokio::net::TcpStream,
-        session: &ConnectionSession,
+        client: &mut TcpStream,
         handshake: &HandshakeC2s,
         config: &Config,
-        online_count: i32,
+        online: usize,
     ) -> Result<()> {
-        crate::motd::serve(
-            packet_io,
-            client,
-            &config.motd,
-            &config.network.relay,
-            online_count,
-            handshake,
-            session,
-        )
-        .await
+        motd::serve(packet_io, client, handshake, config, online).await
     }
 
     async fn on_login(
         &self,
-        _client: &mut tokio::net::TcpStream,
         session: &ConnectionSession,
         handshake: &HandshakeC2s,
-        login_start_packet: &FramedPacket,
-        peer_addr: Option<SocketAddr>,
-        _config: &Config,
-        online_count: i32,
+        login: &LoginHelloC2s<'_>,
+        online: usize,
     ) -> Result<LoginResult> {
-        let _guard = session.root_span().enter();
-        let login_hello = decode_login_hello(login_start_packet)
-            .map_err(anyhow::Error::from)
-            .context("decode login hello")?;
-
-        let player_uuid = login_hello
+        let player_uuid = login
             .profile_id
-            .unwrap_or_else(|| offline_uuid(&login_hello.username));
-
-        session.record_player_identity(&login_hello.username, &player_uuid.to_string());
-
-        trace!(
-            player_name = %login_hello.username,
-            player_uuid = %player_uuid,
-            login_start_bytes = login_start_packet.wire_len,
-            "[CONNECT/LOGIN] parsed login hello"
-        );
+            .unwrap_or_else(|| {
+                Builder::from_md5_bytes(
+                    Md5::digest(format!("OfflinePlayer:{}", login.username)).into(),
+                )
+                .into_uuid()
+            })
+            .to_string();
+        session.record_player(login.username, &player_uuid);
 
         let request = JoinRequest {
-            name: Some(login_hello.username.clone()),
-            uuid: Some(player_uuid.to_string()),
-            peer_addr: peer_addr.map(|addr| addr.to_string()),
-            connect_host: Some(handshake.server_address.clone()),
-            entry_node_key: self.entry_node_key.clone(),
-            load: online_count,
+            player_name: login.username,
+            player_uuid: &player_uuid,
+            client_addr: session.peer_addr(),
+            client_host: &handshake.server_address,
+            entry_node_key: &self.entry_node_key,
+            prism_online: online,
             protocol_version: handshake.protocol_version.0,
         };
         match self.api.join(&request).await {
-            Ok(JoinDecision::Allow(target)) => {
+            Ok(JoinDecision::Allow {
+                target_addr,
+                rewrite_addr,
+                connection_id,
+            }) => {
                 info!(
-                    target_addr = %target.target_addr,
-                    rewrite_addr = ?target.rewrite_addr,
-                    "[CONNECT/LOGIN] API allowed player join"
+                    target_addr = %target_addr,
+                    rewrite_addr = ?rewrite_addr,
+                    "API allowed player join"
                 );
-
-                let target_addr = RuntimeAddress::parse(&target.target_addr)
-                    .map_err(anyhow::Error::msg)
-                    .context("parse login target address")?;
-                let rewrite_addr = target
-                    .rewrite_addr
-                    .as_deref()
-                    .map(RuntimeAddress::parse)
-                    .transpose()
-                    .map_err(anyhow::Error::msg)
-                    .context("parse login rewrite address")?;
-                let connection_id = target.connection_id.map(Arc::<str>::from);
-                Ok(LoginResult::Allow(ConnectionRoute {
-                    target_addr,
-                    rewrite_addr,
-                    connection_id,
-                    player_name: Some(Arc::<str>::from(login_hello.username.clone())),
-                    player_uuid: Some(Arc::<str>::from(player_uuid.to_string())),
-                }))
+                let result = LoginResult::Allow {
+                    target_addr: target_addr.parse().context("parse login target address")?,
+                    rewrite_addr: rewrite_addr
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()
+                        .context("parse login rewrite address")?,
+                };
+                if let Some(connection_id) = connection_id {
+                    session.set_connection_id(connection_id);
+                    self.traffic.register(session);
+                }
+                Ok(result)
             }
-            Ok(JoinDecision::Deny { kick_reason }) => {
-                info!(
-                    kick_reason = %kick_reason,
-                    "[CONNECT/LOGIN] API denied player join"
-                );
-                Ok(LoginResult::Deny { kick_reason })
-            }
+            Ok(JoinDecision::Deny { kick_reason }) => Ok(LoginResult::Deny { kick_reason }),
             Err(error) => {
-                warn!(error = %error, "[CONNECT/LOGIN] join api failed, denying login");
+                warn!(
+                    error = format!("{error:#}"),
+                    "join api failed, denying login"
+                );
                 Ok(LoginResult::Deny {
                     kick_reason:
                         "Authentication service is temporarily unavailable, please try again later."
-                            .to_string(),
+                            .to_owned(),
                 })
             }
         }
     }
 
-    fn on_connection_established(
-        &self,
-        session: &ConnectionSession,
-        connection_id: &str,
-        player_name: Option<&str>,
-        player_uuid: Option<&str>,
-    ) {
-        self.traffic.register(
-            connection_id,
-            session.clone(),
-            player_name.map(|n| Arc::<str>::from(n.to_owned())),
-            player_uuid.map(|u| Arc::<str>::from(u.to_owned())),
-            None,
-        );
-    }
-
-    fn on_connection_finished(&self, session: &ConnectionSession, report: &ConnectionReport) {
-        if let Some(cid) = session.connection_id() {
-            self.traffic.finish(&cid, report.connection_traffic);
-        }
+    async fn on_connection_finished(&self, session: &ConnectionSession) {
+        self.traffic.finish(&self.api, session).await;
     }
 }

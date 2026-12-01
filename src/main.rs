@@ -1,6 +1,4 @@
-fn main() {
-    if let Err(error) = necron_prism::proxy::run() {
-        eprintln!("error: {error}");
-        std::process::exit(1);
-    }
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    necron_prism::run().await
 }

@@ -1,20 +1,65 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NecronPrismConfig",
-  "description": "Combined config for necron-prism (prism core + logging + api).\n\nThe `prism` field is flattened so TOML keys `[network]`, `[network.socket]`,\n`[network.relay]`, `[network.buffer]`, `[motd]`, `[logging]` map directly to\nthe inner `Config`. `[api]` is a top-level section.",
   "type": "object",
   "properties": {
     "api": {
-      "$ref": "#/$defs/ApiConfig"
+      "$ref": "#/$defs/ApiConfig",
+      "default": {
+        "mock_connection_id_prefix": "PRSM",
+        "mock_target_addr": "127.0.0.1:25565",
+        "mode": "mock",
+        "timeout_ms": 5000,
+        "traffic_interval_ms": 5000
+      }
     },
-    "prism": {
-      "$ref": "#/$defs/Config"
+    "motd": {
+      "$ref": "#/$defs/MotdConfig",
+      "default": {
+        "favicon": {
+          "mode": "json"
+        },
+        "local_json": "{\"version\":{\"name\":\"\\u00a7bnecron-prism \\u00a77status\",\"protocol\":-1},\"players\":{\"max\":100,\"online\":{online_player},\"sample\":[{\"name\":\"\\u00a77mode \\u00a78> \\u00a7f{relay_mode}\",\"id\":\"00000000-0000-0000-0000-000000000001\"},{\"name\":\"\\u00a77ping \\u00a78> \\u00a7b{ping_mode}\",\"id\":\"00000000-0000-0000-0000-000000000002\"},{\"name\":\"\\u00a77target \\u00a78> \\u00a7f{motd_target_addr}\",\"id\":\"00000000-0000-0000-0000-000000000003\"}]},\"description\":{\"text\":\"\\u00a7bnecron-prism \\u00a78\\u00bb \\u00a7fclean minecraft relay\\n\\u00a77online \\u00a7f{online_player} \\u00a78| \\u00a77favicon \\u00a7f{favicon_mode} \\u00a78| \\u00a77ping \\u00a7b{ping_mode}\"}}",
+        "mode": "local",
+        "ping_mode": "local",
+        "protocol": "client",
+        "upstream_addr": "mc.hypixel.net:25565",
+        "upstream_ping_timeout_ms": 1500
+      }
+    },
+    "network": {
+      "$ref": "#/$defs/NetworkConfig",
+      "default": {
+        "buffer": {
+          "io_uring_buffer_size": 65536,
+          "packet_read_buffer_size": 16384,
+          "relay_buffer_size": 65536,
+          "splice_pipe_chunk_size": 65536
+        },
+        "relay": {
+          "mode": "async"
+        },
+        "socket": {
+          "first_packet_timeout_ms": 5000,
+          "ip_tos": 184,
+          "keepalive_interval_secs": 5,
+          "keepalive_retries": 3,
+          "keepalive_secs": 30,
+          "listen_addr": "0.0.0.0:25565",
+          "listen_backlog": 1024,
+          "multipath_tcp": true,
+          "reuse_address": true,
+          "reuse_port": true,
+          "tcp_fastopen": true,
+          "tcp_keepalive": true,
+          "tcp_nodelay": true,
+          "tcp_notsent_lowat": 16384,
+          "tcp_quickack": true,
+          "upstream_connect_timeout_ms": 5000
+        }
+      }
     }
   },
-  "required": [
-    "prism",
-    "api"
-  ],
   "$defs": {
     "ApiConfig": {
       "type": "object",
@@ -108,57 +153,6 @@
           "format": "uint",
           "default": 65536,
           "minimum": 0
-        }
-      }
-    },
-    "Config": {
-      "type": "object",
-      "properties": {
-        "motd": {
-          "$ref": "#/$defs/MotdConfig",
-          "default": {
-            "favicon": {
-              "mode": "json"
-            },
-            "local_json": "{\"version\":{\"name\":\"\\u00a7bnecron-prism \\u00a77status\",\"protocol\":-1},\"players\":{\"max\":100,\"online\":{online_player},\"sample\":[{\"name\":\"\\u00a77mode \\u00a78> \\u00a7f{relay_mode}\",\"id\":\"00000000-0000-0000-0000-000000000001\"},{\"name\":\"\\u00a77ping \\u00a78> \\u00a7b{ping_mode}\",\"id\":\"00000000-0000-0000-0000-000000000002\"},{\"name\":\"\\u00a77target \\u00a78> \\u00a7f{motd_target_addr}\",\"id\":\"00000000-0000-0000-0000-000000000003\"}]},\"description\":{\"text\":\"\\u00a7bnecron-prism \\u00a78\\u00bb \\u00a7fclean minecraft relay\\n\\u00a77online \\u00a7f{online_player} \\u00a78| \\u00a77favicon \\u00a7f{favicon_mode} \\u00a78| \\u00a77ping \\u00a7b{ping_mode}\"}}",
-            "mode": "local",
-            "ping_mode": "local",
-            "protocol": "client",
-            "upstream_addr": "mc.hypixel.net:25565",
-            "upstream_ping_timeout_ms": 1500
-          }
-        },
-        "network": {
-          "$ref": "#/$defs/NetworkConfig",
-          "default": {
-            "buffer": {
-              "io_uring_buffer_size": 65536,
-              "packet_read_buffer_size": 16384,
-              "relay_buffer_size": 65536,
-              "splice_pipe_chunk_size": 65536
-            },
-            "relay": {
-              "mode": "async"
-            },
-            "socket": {
-              "first_packet_timeout_ms": 5000,
-              "ip_tos": 184,
-              "keepalive_interval_secs": 5,
-              "keepalive_retries": 3,
-              "keepalive_secs": 30,
-              "listen_addr": "0.0.0.0:25565",
-              "listen_backlog": 1024,
-              "multipath_tcp": true,
-              "reuse_address": true,
-              "reuse_port": true,
-              "tcp_fastopen": true,
-              "tcp_keepalive": true,
-              "tcp_nodelay": true,
-              "tcp_notsent_lowat": 16384,
-              "tcp_quickack": true,
-              "upstream_connect_timeout_ms": 5000
-            }
-          }
         }
       }
     },

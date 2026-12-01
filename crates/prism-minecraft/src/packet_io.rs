@@ -1,71 +1,119 @@
+use std::io;
+
+use anyhow::{Context, Result, bail, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt};
-
-use smallvec::SmallVec;
-use valence_protocol::decode::{PacketDecoder, PacketFrame};
-use valence_protocol::var_int::VarInt;
-
-use super::error::ProtocolError;
-
-const INLINE_BUFFER_SIZE: usize = 16 * 1024;
+use valence_protocol::var_int::VarIntDecodeError;
+use valence_protocol::{Decode, Packet, VarInt};
 
 pub struct PacketIo {
-    decoder: PacketDecoder,
-    read_buf: SmallVec<[u8; INLINE_BUFFER_SIZE]>,
-}
-
-pub struct FramedPacket {
-    pub wire_len: usize,
-    pub frame: PacketFrame,
+    buf: Vec<u8>,
+    read_size: usize,
 }
 
 impl Default for PacketIo {
     fn default() -> Self {
-        Self::new(INLINE_BUFFER_SIZE)
+        Self::new(16 * 1024)
     }
 }
 
 impl PacketIo {
-    pub fn new(buffer_size: usize) -> Self {
+    pub fn new(read_size: usize) -> Self {
         Self {
-            decoder: PacketDecoder::new(),
-            read_buf: SmallVec::from_elem(0, buffer_size),
+            buf: Vec::new(),
+            read_size,
         }
     }
 
-    pub fn queue_slice(&mut self, bytes: &[u8]) {
-        self.decoder.queue_slice(bytes);
+    pub fn queue(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    pub fn buffered(&self) -> &[u8] {
+        &self.buf
     }
 
     pub async fn read_frame<R: AsyncRead + Unpin>(
         &mut self,
         reader: &mut R,
-        max_wire_size: usize,
-    ) -> Result<FramedPacket, ProtocolError> {
+        max_size: usize,
+    ) -> Result<Frame> {
         loop {
-            if let Some(frame) = self
-                .decoder
-                .try_next_packet()
-                .map_err(ProtocolError::decode)?
+            if let Some(frame) = self.next_frame(max_size)? {
+                return Ok(frame);
+            }
+            self.buf.reserve(self.read_size);
+            if reader
+                .read_buf(&mut self.buf)
+                .await
+                .context("read packet frame")?
+                == 0
             {
-                let packet_len = VarInt(frame.id).written_size() + frame.body.len();
-                let wire_len = VarInt(packet_len as i32).written_size() + packet_len;
-
-                if wire_len > max_wire_size {
-                    return Err(ProtocolError::PacketTooLarge {
-                        size: wire_len,
-                        max_size: max_wire_size,
-                    });
-                }
-
-                return Ok(FramedPacket { wire_len, frame });
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+                    .context("read packet frame");
             }
-
-            let read = reader.read(&mut self.read_buf).await?;
-            if read == 0 {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-
-            self.decoder.queue_slice(&self.read_buf[..read]);
         }
+    }
+
+    fn next_frame(&mut self, max_size: usize) -> Result<Option<Frame>> {
+        let mut r = self.buf.as_slice();
+        let len = match VarInt::decode_partial(&mut r) {
+            Ok(len) => len,
+            Err(VarIntDecodeError::Incomplete) => return Ok(None),
+            Err(VarIntDecodeError::TooLarge) => bail!("malformed packet length"),
+        };
+        ensure!(len >= 0, "negative packet length {len}");
+        let header = self.buf.len() - r.len();
+        let size = header + len as usize;
+        ensure!(
+            size <= max_size,
+            "packet is too large: {size} bytes > {max_size} bytes"
+        );
+        if self.buf.len() < size {
+            return Ok(None);
+        }
+
+        let wire: Vec<u8> = self.buf.drain(..size).collect();
+        let mut body = &wire[header..];
+        let id = VarInt::decode(&mut body).context("decode packet id")?.0;
+        let body_start = size - body.len();
+        Ok(Some(Frame {
+            id,
+            wire,
+            body_start,
+        }))
+    }
+}
+
+pub struct Frame {
+    pub id: i32,
+    wire: Vec<u8>,
+    body_start: usize,
+}
+
+impl Frame {
+    pub fn wire(&self) -> &[u8] {
+        &self.wire
+    }
+
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.wire[self.body_start..]
+    }
+
+    pub fn decode<'a, P: Packet + Decode<'a>>(&'a self) -> Result<P> {
+        ensure!(
+            P::ID == self.id,
+            "packet ID mismatch: expected {}, got {}",
+            P::ID,
+            self.id
+        );
+        let mut r = self.body();
+        let packet = P::decode(&mut r)?;
+        ensure!(
+            r.is_empty(),
+            "missed {} bytes while decoding packet {}",
+            r.len(),
+            P::NAME
+        );
+        Ok(packet)
     }
 }

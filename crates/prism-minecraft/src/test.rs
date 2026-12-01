@@ -1,222 +1,118 @@
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::str::FromStr;
 
-use valence_protocol::Text;
-use valence_protocol::WritePacket;
-use valence_protocol::packets::login::LoginDisconnectS2c;
-use valence_protocol::packets::login::LoginHelloC2s;
-use valence_protocol::packets::status::{QueryPongS2c, QueryRequestC2s, QueryResponseS2c};
 use valence_protocol::uuid::Uuid;
-use valence_protocol::{Encode, VarInt};
+use valence_protocol::{Encode, Text, VarInt};
 
-use super::protocol::LoginHelloInfo;
 use super::{
-    HandshakeC2s, HandshakeNextState, MAX_HANDSHAKE_PACKET_SIZE, MAX_LOGIN_PACKET_SIZE,
-    MAX_STATUS_PACKET_SIZE, PacketIo, RuntimeAddress, decode_handshake, decode_login_hello,
-    decode_request, encode_handshake, encode_raw_frame, login_disconnect_packet,
-    ping_response_packet, status_response_packet,
+    Frame, HandshakeC2s, HandshakeNextState, LoginDisconnectS2c, LoginHelloC2s,
+    MAX_HANDSHAKE_PACKET_SIZE, MAX_LOGIN_PACKET_SIZE, MAX_STATUS_PACKET_SIZE, PacketIo,
+    QueryPongS2c, QueryRequestC2s, QueryResponseS2c, decode_login_hello, encode,
 };
 
-fn sample_handshake(
-    server_address: &str,
-    server_port: u16,
-    next_state: HandshakeNextState,
-) -> HandshakeC2s {
+fn sample_handshake(server_address: &str, next_state: HandshakeNextState) -> HandshakeC2s {
     HandshakeC2s {
         protocol_version: VarInt(760),
         server_address: server_address.to_owned(),
-        server_port,
+        server_port: 25565,
         next_state,
     }
 }
 
+async fn read_frame(packet: Vec<u8>, max_size: usize) -> Frame {
+    PacketIo::default()
+        .read_frame(&mut Cursor::new(packet), max_size)
+        .await
+        .unwrap()
+}
+
+fn raw_login_packet(body: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::new();
+    VarInt((1 + body.len()) as i32).encode(&mut packet).unwrap();
+    VarInt(0).encode(&mut packet).unwrap();
+    packet.extend_from_slice(body);
+    packet
+}
+
 #[tokio::test]
 async fn handshake_round_trip() {
-    let handshake = sample_handshake("example.com", 25565, HandshakeNextState::Login);
-    let packet = encode_handshake(&handshake).unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_HANDSHAKE_PACKET_SIZE)
-        .await
-        .unwrap();
-    let decoded = decode_handshake(&frame).unwrap();
+    for next_state in [HandshakeNextState::Login, HandshakeNextState::Transfer] {
+        let handshake = sample_handshake("example.com", next_state);
+        let packet = encode(&handshake).unwrap();
+        let frame = read_frame(packet.clone(), MAX_HANDSHAKE_PACKET_SIZE).await;
 
-    assert_eq!(decoded, handshake);
+        assert_eq!(frame.decode::<HandshakeC2s>().unwrap(), handshake);
+        assert_eq!(frame.wire(), packet);
+    }
 }
 
-#[tokio::test]
-async fn handshake_transfer_round_trip() {
-    let handshake = sample_handshake("example.com", 25565, HandshakeNextState::Transfer);
-    let packet = encode_handshake(&handshake).unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_HANDSHAKE_PACKET_SIZE)
-        .await
-        .unwrap();
-    let decoded = decode_handshake(&frame).unwrap();
-
-    assert_eq!(decoded, handshake);
-}
-
-#[tokio::test]
-async fn rewrite_preserves_fml_suffix() {
-    let mut handshake = sample_handshake("old.example\0FML\0", 25565, HandshakeNextState::Login);
-    let address = RuntimeAddress::parse("mc.hypixel.net:25566").unwrap();
-    handshake.rewrite_addr(&address).unwrap();
+#[test]
+fn rewrite_preserves_fml_suffix() {
+    let mut handshake = sample_handshake("old.example\0FML\0", HandshakeNextState::Login);
+    handshake.rewrite_addr(&"mc.hypixel.net:25566".parse().unwrap());
 
     assert_eq!(handshake.server_address, "mc.hypixel.net\0FML\0");
     assert_eq!(handshake.server_port, 25566);
 }
 
 #[tokio::test]
-async fn decode_status_request_packet() {
-    let mut packet = Vec::new();
-    valence_protocol::encode::PacketWriter::new(&mut packet, None)
-        .write_packet_fallible(&QueryRequestC2s)
-        .unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_STATUS_PACKET_SIZE)
-        .await
-        .unwrap();
+async fn status_packets_round_trip() {
+    let frame = read_frame(encode(&QueryRequestC2s).unwrap(), MAX_STATUS_PACKET_SIZE).await;
+    frame.decode::<QueryRequestC2s>().unwrap();
 
-    decode_request::<QueryRequestC2s>(&frame).unwrap();
+    let json = "{\"text\":\"hello\"}";
+    let frame = read_frame(
+        encode(&QueryResponseS2c { json }).unwrap(),
+        MAX_STATUS_PACKET_SIZE,
+    )
+    .await;
+    assert_eq!(frame.decode::<QueryResponseS2c>().unwrap().json, json);
+
+    let frame = read_frame(
+        encode(&QueryPongS2c { payload: 42 }).unwrap(),
+        MAX_STATUS_PACKET_SIZE,
+    )
+    .await;
+    assert_eq!(frame.decode::<QueryPongS2c>().unwrap().payload, 42);
 }
 
 #[tokio::test]
-async fn encode_status_response_packet() {
-    let packet = status_response_packet("{\"text\":\"hello\"}").unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_STATUS_PACKET_SIZE)
-        .await
-        .unwrap();
-    let decoded = frame.frame.decode::<QueryResponseS2c<'_>>().unwrap();
-
-    assert_eq!(decoded.json, "{\"text\":\"hello\"}");
-}
-
-#[tokio::test]
-async fn ping_packet_round_trip() {
-    let packet = ping_response_packet(42).unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_STATUS_PACKET_SIZE)
-        .await
-        .unwrap();
-
-    let decoded = frame.frame.decode::<QueryPongS2c>().unwrap();
-    assert_eq!(decoded.payload, 42);
-}
-
-#[tokio::test]
-async fn encode_login_disconnect_packet() {
-    let kick_json = "{\"text\":\"blocked\"}";
-    let packet = login_disconnect_packet(kick_json).unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_LOGIN_PACKET_SIZE)
-        .await
-        .unwrap();
-    let decoded = frame.frame.decode::<LoginDisconnectS2c<'_>>().unwrap();
-    let expected = Text::from_str(kick_json).unwrap();
-
-    assert_eq!(&*decoded.reason, &expected);
-}
-
-#[tokio::test]
-async fn decode_login_hello_modern_packet() {
-    let profile_id = Uuid::from_bytes([1; 16]);
-    let mut packet = Vec::new();
-
-    valence_protocol::encode::PacketWriter::new(&mut packet, None)
-        .write_packet_fallible(&LoginHelloC2s {
-            username: "Me0wo",
-            profile_id: Some(profile_id),
-        })
-        .unwrap();
-
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_LOGIN_PACKET_SIZE)
-        .await
-        .unwrap();
+async fn login_disconnect_round_trip() {
+    let packet = encode(&LoginDisconnectS2c {
+        reason: Cow::Owned(Text::text("blocked")),
+    })
+    .unwrap();
+    let frame = read_frame(packet, MAX_LOGIN_PACKET_SIZE).await;
 
     assert_eq!(
-        decode_login_hello(&frame).unwrap(),
-        LoginHelloInfo {
-            username: "Me0wo".to_owned(),
-            profile_id: Some(profile_id),
-        }
+        *frame.decode::<LoginDisconnectS2c>().unwrap().reason,
+        Text::from_str("{\"text\":\"blocked\"}").unwrap()
     );
 }
 
 #[tokio::test]
-async fn decode_login_hello_legacy_packet_without_profile_id() {
-    let mut packet = vec![0, 5];
-    packet.extend_from_slice(b"Me0wo");
-    packet.insert(0, packet.len() as u8);
-
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_LOGIN_PACKET_SIZE)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        decode_login_hello(&frame).unwrap(),
-        LoginHelloInfo {
-            username: "Me0wo".to_owned(),
-            profile_id: None,
-        }
-    );
-}
-
-#[tokio::test]
-async fn decode_login_hello_1_20_2_format_uuid() {
+async fn decode_login_hello_formats() {
     let profile_id = Uuid::from_bytes([1; 16]);
-    let mut body = Vec::new();
-    let name = "Me0wo";
-    VarInt(name.len() as i32).encode(&mut body).unwrap();
-    body.extend_from_slice(name.as_bytes());
-    body.extend_from_slice(&profile_id.into_bytes());
+    let mut name = Vec::new();
+    "Me0wo".encode(&mut name).unwrap();
 
-    let mut packet = Vec::new();
-    VarInt((1 + body.len()) as i32).encode(&mut packet).unwrap();
-    VarInt(0).encode(&mut packet).unwrap();
-    packet.extend_from_slice(&body);
+    let modern = encode(&LoginHelloC2s {
+        username: "Me0wo",
+        profile_id: Some(profile_id),
+    })
+    .unwrap();
+    let without_profile = raw_login_packet(&name);
+    let uuid_without_flag = raw_login_packet(&[name.as_slice(), &profile_id.into_bytes()].concat());
 
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet), MAX_LOGIN_PACKET_SIZE)
-        .await
-        .unwrap();
-
-    let result = decode_login_hello(&frame).unwrap();
-    assert_eq!(result.username, "Me0wo");
-    assert_eq!(result.profile_id, Some(profile_id));
-}
-
-#[tokio::test]
-async fn encode_raw_frame_round_trip() {
-    let profile_id = Uuid::from_bytes([2; 16]);
-    let mut packet = Vec::new();
-
-    valence_protocol::encode::PacketWriter::new(&mut packet, None)
-        .write_packet_fallible(&LoginHelloC2s {
-            username: "Me0wo",
-            profile_id: Some(profile_id),
-        })
-        .unwrap();
-
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet.clone()), MAX_LOGIN_PACKET_SIZE)
-        .await
-        .unwrap();
-    let encoded = encode_raw_frame(&frame).unwrap();
-
-    assert_eq!(&encoded[..], &packet[..]);
-}
-
-#[tokio::test]
-async fn framed_packet_reports_wire_len() {
-    let handshake = sample_handshake("example.com", 25565, HandshakeNextState::Login);
-    let packet = encode_handshake(&handshake).unwrap();
-    let frame = PacketIo::default()
-        .read_frame(&mut Cursor::new(packet.clone()), MAX_HANDSHAKE_PACKET_SIZE)
-        .await
-        .unwrap();
-
-    assert_eq!(frame.wire_len, packet.len());
+    for (packet, expected) in [
+        (modern, Some(profile_id)),
+        (without_profile, None),
+        (uuid_without_flag, Some(profile_id)),
+    ] {
+        let frame = read_frame(packet, MAX_LOGIN_PACKET_SIZE).await;
+        let login = decode_login_hello(&frame).unwrap();
+        assert_eq!(login.username, "Me0wo");
+        assert_eq!(login.profile_id, expected);
+    }
 }

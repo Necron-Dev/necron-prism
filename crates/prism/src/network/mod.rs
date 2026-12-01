@@ -1,141 +1,109 @@
-#[cfg(all(target_os = "linux", feature = "linux-accel"))]
-mod linux;
-mod socket;
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "platform_other.rs")]
+mod platform;
 
-use crate::config::Config;
-use socket2::{Domain, SockRef, TcpKeepalive};
 use std::io;
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
-pub(super) fn is_connect_in_progress(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(libc::EINPROGRESS)
-}
+use prism_minecraft::RuntimeAddress;
+use socket2::{Domain, SockRef, TcpKeepalive};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, lookup_host};
+use tracing::{debug, info};
 
-#[cfg(not(target_os = "linux"))]
-pub(super) fn is_connect_in_progress(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock
-}
+use crate::config::{Config, NetworkSocketConfig};
 
-pub fn create_listener(address: SocketAddr, config: &Config) -> io::Result<TcpListener> {
-    let socket = socket::create_tcp_socket(
-        Domain::for_address(address),
-        config.network.socket.multipath_tcp,
-    )?;
-
-    if config.network.socket.reuse_address {
-        socket.set_reuse_address(true)?;
-    }
-
-    #[cfg(any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "fuchsia",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_vendor = "apple"
-    ))]
-    if config.network.socket.reuse_port {
-        socket.set_reuse_port(true)?;
-    }
-
-    #[cfg(all(target_os = "linux", feature = "linux-accel"))]
-    linux::apply_socket_options_pre_bind(&socket, config)?;
+pub(crate) fn canonicalize(mut config: Config) -> Config {
     #[cfg(not(all(target_os = "linux", feature = "linux-accel")))]
-    let _ = (&socket, config);
+    unsupported(&mut config.network.relay.mode, "network.relay.mode");
+    platform::canonicalize(&mut config.network.socket);
+    config
+}
 
-    socket.bind(&address.into())?;
-    tracing::info!(
-        listen_addr = %address,
-        multipath_tcp = config.network.socket.multipath_tcp,
+#[cfg(not(all(target_os = "linux", feature = "linux-accel")))]
+fn unsupported<T: Default + PartialEq>(value: &mut T, option: &str) {
+    if std::mem::take(value) != T::default() {
+        tracing::warn!(option, "config option unsupported by this build, ignoring");
+    }
+}
+
+pub(crate) async fn listen(config: &NetworkSocketConfig) -> io::Result<TcpListener> {
+    let addr = lookup_host(&config.listen_addr)
+        .await?
+        .next()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "no socket address resolved",
+            )
+        })?;
+    let socket = platform::socket(Domain::for_address(addr), config)?;
+    socket.set_reuse_address(config.reuse_address)?;
+    platform::configure_listener(&socket, config)?;
+    socket.bind(&addr.into())?;
+    socket.listen(config.listen_backlog as i32)?;
+    socket.set_nonblocking(true)?;
+    info!(
+        listen_addr = %addr,
+        multipath_tcp = config.multipath_tcp,
         "bound listener to socket address"
     );
-    socket.listen(config.network.socket.listen_backlog as i32)?;
-
-    #[cfg(all(target_os = "linux", feature = "linux-accel"))]
-    linux::apply_socket_options_post_listen(&socket, config)?;
-    #[cfg(not(all(target_os = "linux", feature = "linux-accel")))]
-    let _ = (&socket, config);
-
-    Ok(socket.into())
+    TcpListener::from_std(socket.into())
 }
 
-pub async fn connect_stream(
-    address: SocketAddr,
-    config: &Config,
-) -> io::Result<tokio::net::TcpStream> {
-    let socket = socket::create_tcp_socket(
-        Domain::for_address(address),
-        config.network.socket.multipath_tcp,
-    )?;
-    socket.set_nonblocking(true)?;
-
-    #[cfg(all(target_os = "linux", feature = "linux-accel"))]
-    linux::apply_socket_options_pre_connect(&socket, config)?;
-    #[cfg(not(all(target_os = "linux", feature = "linux-accel")))]
-    let _ = (&socket, config);
-
-    let sockaddr = address.into();
-    let mut connect_in_progress = false;
-
-    match socket.connect(&sockaddr) {
-        Ok(()) => {}
-        Err(error) if is_connect_in_progress(&error) => {
-            connect_in_progress = true;
-        }
-        Err(error) => return Err(error),
-    }
-
-    let stream = TcpStream::from(socket);
-    let stream = tokio::net::TcpStream::from_std(stream)?;
-
-    if connect_in_progress {
-        stream.writable().await?;
-        if let Some(error) = stream.take_error()? {
-            return Err(error);
+pub(crate) async fn connect(
+    addr: &RuntimeAddress,
+    config: &NetworkSocketConfig,
+) -> io::Result<TcpStream> {
+    let mut last_error = None;
+    for resolved in lookup_host((addr.host.as_str(), addr.port)).await? {
+        let attempt = async {
+            let socket = platform::socket(Domain::for_address(resolved), config)?;
+            socket.set_nonblocking(true)?;
+            configure_stream(SockRef::from(&socket), config)?;
+            platform::configure_connect(&socket, config)?;
+            TcpSocket::from_std_stream(socket.into())
+                .connect(resolved)
+                .await
+        };
+        match attempt.await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => {
+                debug!(resolved_addr = %resolved, error = %error, "upstream connect attempt failed");
+                last_error = Some(error);
+            }
         }
     }
-
-    Ok(stream)
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "no socket address resolved",
+        )
+    }))
 }
 
-pub fn apply_sockref_options(socket: SockRef<'_>, config: &Config) -> io::Result<()> {
-    socket.set_tcp_nodelay(config.network.socket.tcp_nodelay)?;
-    socket.set_keepalive(config.network.socket.tcp_keepalive)?;
-
-    if config.network.socket.tcp_keepalive
-        && let Some(keepalive_secs) = config
-            .network
-            .socket
-            .keepalive_secs
-            .filter(|secs| *secs > 0)
+pub(crate) fn configure_stream(
+    socket: SockRef<'_>,
+    config: &NetworkSocketConfig,
+) -> io::Result<()> {
+    socket.set_tcp_nodelay(config.tcp_nodelay)?;
+    socket.set_keepalive(config.tcp_keepalive)?;
+    if config.tcp_keepalive
+        && let Some(secs) = config.keepalive_secs.filter(|&secs| secs > 0)
     {
-        let mut ka = TcpKeepalive::new().with_time(Duration::from_secs(keepalive_secs));
-        if let Some(interval) = config
-            .network
-            .socket
-            .keepalive_interval_secs
-            .filter(|s| *s > 0)
-        {
-            ka = ka.with_interval(Duration::from_secs(interval));
+        let mut keepalive = TcpKeepalive::new().with_time(Duration::from_secs(secs));
+        if let Some(secs) = config.keepalive_interval_secs.filter(|&secs| secs > 0) {
+            keepalive = keepalive.with_interval(Duration::from_secs(secs));
         }
-        if let Some(retries) = config.network.socket.keepalive_retries.filter(|r| *r > 0) {
-            ka = ka.with_retries(retries);
+        if let Some(retries) = config.keepalive_retries.filter(|&retries| retries > 0) {
+            keepalive = keepalive.with_retries(retries);
         }
-        socket.set_tcp_keepalive(&ka)?;
+        socket.set_tcp_keepalive(&keepalive)?;
     }
-
-    #[cfg(all(target_os = "linux", feature = "linux-accel"))]
-    linux::apply_linux_tcp_options(&socket, config)?;
-
-    if let Some(size) = config.network.socket.recv_buffer_size {
+    if let Some(size) = config.recv_buffer_size {
         socket.set_recv_buffer_size(size)?;
     }
-    if let Some(size) = config.network.socket.send_buffer_size {
+    if let Some(size) = config.send_buffer_size {
         socket.set_send_buffer_size(size)?;
     }
-
-    Ok(())
+    platform::configure_stream(&socket, config)
 }

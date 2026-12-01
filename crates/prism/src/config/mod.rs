@@ -1,6 +1,192 @@
-mod types;
+use std::path::PathBuf;
 
-pub use types::*;
+use serde::{Deserialize, Serialize};
+use smart_default::SmartDefault;
+use strum::Display;
+
+#[cfg(feature = "schema")]
+use schemars::JsonSchema;
 
 #[cfg(test)]
 mod test;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct Config {
+    pub network: NetworkConfig,
+    pub motd: MotdConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub socket: NetworkSocketConfig,
+    pub relay: RelayConfig,
+    pub buffer: BufferConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, SmartDefault)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct NetworkSocketConfig {
+    #[default("0.0.0.0:25565".to_owned())]
+    pub listen_addr: String,
+    #[default = true]
+    pub multipath_tcp: bool,
+    #[default = 5_000]
+    pub first_packet_timeout_ms: u64,
+    #[default = 5_000]
+    pub upstream_connect_timeout_ms: u64,
+    #[default = true]
+    pub tcp_nodelay: bool,
+    #[default = true]
+    pub tcp_keepalive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[default(Some(30))]
+    pub keepalive_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[default(Some(5))]
+    pub keepalive_interval_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[default(Some(3))]
+    pub keepalive_retries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recv_buffer_size: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_buffer_size: Option<usize>,
+    #[default = true]
+    pub reuse_address: bool,
+    #[default = true]
+    pub reuse_port: bool,
+    #[default = 1024]
+    pub listen_backlog: u32,
+    #[default = true]
+    pub tcp_fastopen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_fastopen_queue: Option<u32>,
+    #[default = true]
+    pub tcp_quickack: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[default(Some(0xB8))]
+    pub ip_tos: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub congestion_control: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fwmark: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[default(Some(16384))]
+    pub tcp_notsent_lowat: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub so_busy_poll: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, SmartDefault)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct BufferConfig {
+    #[default(64 * 1024)]
+    pub relay_buffer_size: usize,
+    #[default(64 * 1024)]
+    pub io_uring_buffer_size: usize,
+    #[default(64 * 1024)]
+    pub splice_pipe_chunk_size: usize,
+    #[default(16 * 1024)]
+    pub packet_read_buffer_size: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, SmartDefault)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct MotdConfig {
+    pub mode: MotdMode,
+    #[default(r#"{"version":{"name":"\u00a7bnecron-prism \u00a77status","protocol":-1},"players":{"max":100,"online":{online_player},"sample":[{"name":"\u00a77mode \u00a78> \u00a7f{relay_mode}","id":"00000000-0000-0000-0000-000000000001"},{"name":"\u00a77ping \u00a78> \u00a7b{ping_mode}","id":"00000000-0000-0000-0000-000000000002"},{"name":"\u00a77target \u00a78> \u00a7f{motd_target_addr}","id":"00000000-0000-0000-0000-000000000003"}]},"description":{"text":"\u00a7bnecron-prism \u00a78\u00bb \u00a7fclean minecraft relay\n\u00a77online \u00a7f{online_player} \u00a78| \u00a77favicon \u00a7f{favicon_mode} \u00a78| \u00a77ping \u00a7b{ping_mode}"}}"#.to_owned())]
+    pub local_json: String,
+    #[default("mc.hypixel.net:25565".to_owned())]
+    pub upstream_addr: String,
+    pub protocol: MotdProtocol,
+    pub ping_mode: StatusPingMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_target_addr: Option<String>,
+    #[default = 1_500]
+    pub upstream_ping_timeout_ms: u64,
+    pub favicon: MotdFaviconConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct MotdFaviconConfig {
+    pub mode: MotdFaviconMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_addr: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(default)]
+pub struct RelayConfig {
+    pub mode: RelayMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Display, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum RelayMode {
+    #[default]
+    Async,
+    IoUring,
+    Splice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Display, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum MotdMode {
+    #[default]
+    Local,
+    Upstream,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Display, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum MotdProtocol {
+    #[default]
+    Client,
+    #[strum(serialize = "-1")]
+    NegativeOne,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Display, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum StatusPingMode {
+    #[default]
+    Local,
+    #[strum(serialize = "0ms")]
+    ZeroMs,
+    Passthrough,
+    Disconnect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Display, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum MotdFaviconMode {
+    #[default]
+    Json,
+    Path,
+    Passthrough,
+    Remove,
+}

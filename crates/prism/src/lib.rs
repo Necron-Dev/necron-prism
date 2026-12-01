@@ -1,25 +1,40 @@
-pub mod benchmark;
 pub mod config;
-mod context;
-pub mod hooks;
-pub mod inbound;
-
-pub mod network;
-pub mod outbound;
-pub mod players;
-pub mod relay;
-pub mod session;
-pub mod stats;
-
+mod hooks;
+mod network;
+mod relay;
+mod session;
 mod transport;
 
-pub use config::Config;
-pub use context::PrismContext;
-pub use hooks::{LoginResult, PrismHooks};
-pub use session::PlayerState;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
-pub use relay::RelayMode;
-pub use session::{
-    ConnectionKind, ConnectionReport, ConnectionRoute, ConnectionSession, ConnectionTraffic,
-};
-pub use stats::ConnectionTotals;
+use arc_swap::ArcSwap;
+
+pub use config::Config;
+pub use hooks::{LoginResult, PrismHooks};
+pub use session::ConnectionSession;
+pub use transport::run;
+
+pub struct PrismContext<H> {
+    config: ArcSwap<Config>,
+    hooks: H,
+    online: AtomicUsize,
+}
+
+impl<H: PrismHooks> PrismContext<H> {
+    pub fn new(config: Config, hooks: H) -> Self {
+        Self {
+            config: ArcSwap::from_pointee(network::canonicalize(config)),
+            hooks,
+            online: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn hooks(&self) -> &H {
+        &self.hooks
+    }
+
+    pub fn update_config(&self, config: Config) {
+        self.config.store(Arc::new(network::canonicalize(config)));
+    }
+}

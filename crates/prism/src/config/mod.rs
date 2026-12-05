@@ -98,12 +98,51 @@ pub struct BufferConfig {
     pub packet_read_buffer_size: usize,
 }
 
+const DEFAULT_LOCAL_JSON: &str = concat!(
+    r#"{"version":{"name":"§bnecron-prism §7status","protocol":-1},"#,
+    r#""players":{"max":100,"online":{online_player},"sample":["#,
+    r#"{"name":"§7mode §8> §f{relay_mode}","id":"00000000-0000-0000-0000-000000000001"},"#,
+    r#"{"name":"§7ping §8> §b{ping_mode}","id":"00000000-0000-0000-0000-000000000002"},"#,
+    r#"{"name":"§7target §8> §f{motd_target_addr}","id":"00000000-0000-0000-0000-000000000003"}]},"#,
+    r#""description":{"text":"§bnecron-prism §8» §fclean minecraft relay\n"#,
+    r#"§7online §f{online_player} §8| §7favicon §f{favicon_mode} §8| §7ping §b{ping_mode}\n"#,
+    r#"§7latency §b{total_latency} §8| §7entry §f{client_latency} §8| §7upstream §f{upstream_latency}"}}"#,
+);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LatencyNeeds {
+    pub client: bool,
+    pub upstream: bool,
+}
+
+impl LatencyNeeds {
+    // The default MOTD template renders all latency placeholders.
+    const DEFAULT_CONFIG: Self = Self {
+        client: true,
+        upstream: true,
+    };
+
+    pub fn for_config(config: &MotdConfig) -> Self {
+        if config.mode != MotdMode::Local {
+            return Self::default();
+        }
+
+        let template = &config.local_json;
+        let needs_total = template.contains("{total_latency}");
+
+        Self {
+            client: needs_total || template.contains("{client_latency}"),
+            upstream: needs_total || template.contains("{upstream_latency}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, SmartDefault)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(default)]
 pub struct MotdConfig {
     pub mode: MotdMode,
-    #[default(r#"{"version":{"name":"\u00a7bnecron-prism \u00a77status","protocol":-1},"players":{"max":100,"online":{online_player},"sample":[{"name":"\u00a77mode \u00a78> \u00a7f{relay_mode}","id":"00000000-0000-0000-0000-000000000001"},{"name":"\u00a77ping \u00a78> \u00a7b{ping_mode}","id":"00000000-0000-0000-0000-000000000002"},{"name":"\u00a77target \u00a78> \u00a7f{motd_target_addr}","id":"00000000-0000-0000-0000-000000000003"}]},"description":{"text":"\u00a7bnecron-prism \u00a78\u00bb \u00a7fclean minecraft relay\n\u00a77online \u00a7f{online_player} \u00a78| \u00a77favicon \u00a7f{favicon_mode} \u00a78| \u00a77ping \u00a7b{ping_mode}"}}"#.to_owned())]
+    #[default(DEFAULT_LOCAL_JSON.to_owned())]
     pub local_json: String,
     #[default("mc.hypixel.net:25565".to_owned())]
     pub upstream_addr: String,
@@ -114,6 +153,10 @@ pub struct MotdConfig {
     #[default = 1_500]
     pub upstream_ping_timeout_ms: u64,
     pub favicon: MotdFaviconConfig,
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    #[default(LatencyNeeds::DEFAULT_CONFIG)]
+    pub latency_needs: LatencyNeeds,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -1,3 +1,4 @@
+mod latency;
 #[cfg(test)]
 mod test;
 
@@ -19,6 +20,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::warn;
 
+use self::latency::Latency;
+
 pub(crate) async fn serve(
     packet_io: &mut PacketIo,
     client: &mut TcpStream,
@@ -34,7 +37,8 @@ pub(crate) async fn serve(
         .context("decode status request")?;
 
     let mut upstream = None;
-    let json = status_json(config, handshake, online, &mut upstream).await?;
+    let latency = latency::measure(client, motd, handshake).await;
+    let json = status_json(config, handshake, online, latency, &mut upstream).await?;
     let mut response = encode(&QueryResponseS2c { json: &json })?;
     let ping_upstream = match motd.ping_mode {
         StatusPingMode::ZeroMs => {
@@ -75,7 +79,7 @@ pub(crate) async fn serve_legacy_ping(
 ) -> Result<()> {
     let motd = &config.motd;
     let json = match motd.mode {
-        MotdMode::Local => render(config, online),
+        MotdMode::Local => render(config, online, Latency::default()),
         MotdMode::Upstream => {
             let handshake = HandshakeC2s {
                 protocol_version: VarInt(-1),
@@ -108,10 +112,13 @@ pub(crate) async fn serve_legacy_ping(
     Ok(())
 }
 
-fn render(config: &Config, online: usize) -> String {
+fn render(config: &Config, online: usize, latency: Latency) -> String {
     let motd = &config.motd;
     let upstream = motd.upstream_addr.as_str();
-    let replacements: [(&str, &dyn Display); 8] = [
+    let client_latency = render_latency(latency.client_rtt_ms);
+    let upstream_latency = render_latency(latency.upstream_ping_ms);
+    let total_latency = render_latency(latency.total_ms());
+    let replacements: [(&str, &dyn Display); 11] = [
         ("{online_player}", &online),
         ("{motd_target_addr}", &upstream),
         (
@@ -126,6 +133,9 @@ fn render(config: &Config, online: usize) -> String {
         ("{ping_mode}", &motd.ping_mode),
         ("{favicon_mode}", &motd.favicon.mode),
         ("{upstream_addr}", &upstream),
+        ("{client_latency}", &client_latency),
+        ("{upstream_latency}", &upstream_latency),
+        ("{total_latency}", &total_latency),
     ];
     replacements
         .into_iter()
@@ -135,15 +145,22 @@ fn render(config: &Config, online: usize) -> String {
         })
 }
 
+fn render_latency(value: Option<u32>) -> String {
+    value
+        .map(|ms| format!("{ms}ms"))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
 async fn status_json(
     config: &Config,
     handshake: &HandshakeC2s,
     online: usize,
+    latency: Latency,
     upstream: &mut Option<UpstreamStatus>,
 ) -> Result<String> {
     let motd = &config.motd;
     let json = match motd.mode {
-        MotdMode::Local => render(config, online),
+        MotdMode::Local => render(config, online, latency),
         MotdMode::Upstream => UpstreamStatus::reuse(upstream, &motd.upstream_addr, handshake, motd)
             .await?
             .json

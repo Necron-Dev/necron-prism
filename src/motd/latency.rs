@@ -3,8 +3,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use prism::config::MotdConfig;
-use prism_minecraft::{HandshakeC2s, RuntimeAddress};
+use prism_minecraft::HandshakeC2s;
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tracing::debug;
 
 use super::UpstreamStatus;
@@ -57,51 +58,63 @@ pub(super) async fn measure(
     let upstream_ping_ms = if !needs.upstream {
         None
     } else {
-        // Only Local MOTD mode renders latency placeholders; resolve addresses and
-        // probe the upstream, reusing a short-lived cache so client list refreshes do
-        // not hammer the target with fresh TCP connections.
-        let Some(target_addr) = ping_target_addr(config) else {
-            debug!("[CONNECT/MOTD] upstream latency skipped: invalid ping target address");
-            return Latency {
-                client_rtt_ms,
-                upstream_ping_ms: None,
-            };
-        };
-        let Some(rewrite_addr) = rewrite_addr(config) else {
-            debug!("[CONNECT/MOTD] upstream latency skipped: invalid rewrite address");
-            return Latency {
-                client_rtt_ms,
-                upstream_ping_ms: None,
-            };
-        };
+        let target_addr = config
+            .ping_target_addr
+            .as_deref()
+            .unwrap_or(&config.upstream_addr);
         let cache_key = CacheKey {
-            target_addr: target_addr.to_string(),
-            rewrite_addr: rewrite_addr.to_string(),
+            target_addr: target_addr.to_owned(),
+            rewrite_addr: config.upstream_addr.clone(),
         };
 
-        if let Some(cached) = cached_upstream_latency(&cache_key) {
+        let cached = {
+            let cache = UPSTREAM_LATENCY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            cache.lock().ok().and_then(|guard| {
+                guard
+                    .get(&cache_key)
+                    .filter(|cached| cached.measured_at.elapsed() < UPSTREAM_LATENCY_TTL)
+                    .map(|cached| cached.value)
+            })
+        };
+
+        if let Some(cached) = cached {
             cached
         } else {
-            let probe = match UpstreamStatus::connect(&cache_key.target_addr, handshake, config)
-                .await
+            let probe_timeout = Duration::from_millis(config.upstream_ping_timeout_ms);
+            let measured = match timeout(probe_timeout, async {
+                let mut session = UpstreamStatus::connect(target_addr, handshake, config).await?;
+                let started = Instant::now();
+                session.ping(0).await?;
+                Ok::<u32, anyhow::Error>(started.elapsed().as_millis() as u32)
+            })
+            .await
             {
-                Ok(mut session) => {
-                    let started = Instant::now();
-                    match session.ping(0).await {
-                        Ok(_) => Some(started.elapsed().as_millis() as u32),
-                        Err(error) => {
-                            debug!(error = %error, "[CONNECT/MOTD] upstream latency probe failed");
-                            None
-                        }
-                    }
-                }
-                Err(error) => {
+                Ok(Ok(ms)) => Some(ms),
+                Ok(Err(error)) => {
                     debug!(error = %error, "[CONNECT/MOTD] upstream latency probe failed");
                     None
                 }
+                Err(_) => {
+                    debug!(
+                        timeout_ms = config.upstream_ping_timeout_ms,
+                        "[CONNECT/MOTD] upstream latency probe timed out"
+                    );
+                    None
+                }
             };
-            store_upstream_latency(cache_key, probe);
-            probe
+            if let Ok(mut cache) = UPSTREAM_LATENCY_CACHE
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+            {
+                cache.insert(
+                    cache_key,
+                    CachedLatency {
+                        measured_at: Instant::now(),
+                        value: measured,
+                    },
+                );
+            }
+            measured
         }
     };
 
@@ -109,47 +122,4 @@ pub(super) async fn measure(
         client_rtt_ms,
         upstream_ping_ms,
     }
-}
-
-fn cached_upstream_latency(cache_key: &CacheKey) -> Option<Option<u32>> {
-    let cache = UPSTREAM_LATENCY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let guard = cache.lock().ok()?;
-    let cached = guard.get(cache_key)?;
-
-    if cached.measured_at.elapsed() < UPSTREAM_LATENCY_TTL {
-        Some(cached.value)
-    } else {
-        None
-    }
-}
-
-fn store_upstream_latency(cache_key: CacheKey, value: Option<u32>) {
-    let cache = UPSTREAM_LATENCY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(
-            cache_key,
-            CachedLatency {
-                measured_at: Instant::now(),
-                value,
-            },
-        );
-    }
-}
-
-fn ping_target_addr(config: &MotdConfig) -> Option<RuntimeAddress> {
-    config
-        .ping_target_addr
-        .as_deref()
-        .unwrap_or(&config.upstream_addr)
-        .parse()
-        .map_err(|error| debug!(%error, "[CONNECT/MOTD] invalid latency ping target address"))
-        .ok()
-}
-
-fn rewrite_addr(config: &MotdConfig) -> Option<RuntimeAddress> {
-    config
-        .upstream_addr
-        .parse()
-        .map_err(|error| debug!(%error, "[CONNECT/MOTD] invalid latency rewrite address"))
-        .ok()
 }

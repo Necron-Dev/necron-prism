@@ -69,6 +69,18 @@ fn render_total_latency_uses_available_upstream_value() {
 }
 
 #[test]
+fn default_config_precomputes_latency_needs() {
+    let config = Config::default();
+
+    assert_eq!(
+        config.motd.latency_needs,
+        LatencyNeeds::for_config(&config.motd)
+    );
+    assert!(config.motd.latency_needs.client);
+    assert!(config.motd.latency_needs.upstream);
+}
+
+#[test]
 fn latency_needs_skip_probe_without_latency_placeholders() {
     let config = MotdConfig {
         mode: MotdMode::Local,
